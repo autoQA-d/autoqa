@@ -16,7 +16,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: {name: win, path: "build/release/*.exe", if-no-files-found: error, compression-level: 0}
   mac:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     defaults: {run: {working-directory: build}}
     steps:
       - uses: actions/checkout@v4
