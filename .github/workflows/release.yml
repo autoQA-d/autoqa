@@ -51,9 +51,23 @@ jobs:
           if (!(Test-Path 'HKCU:\Software\Classes\autoqa\shell\open\command')) { throw 'no autoqa: links' }
           node smoke.cjs $exe win.png
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The program is running while a new copy is installed over it, and again while it is removed.
+          function Copies { @(Get-Process AutoQA -ErrorAction SilentlyContinue).Count }
+          function Launch { Start-Process $exe; for ($i = 0; $i -lt 40 -and (Copies) -lt 3; $i++) { Start-Sleep 1 }; if ((Copies) -lt 3) { throw 'did not start' }; Start-Sleep 3 }
+          $good = (Get-FileHash $exe).Hash
+          [IO.File]::AppendAllText($exe, 'x')
+          if ((Get-FileHash $exe).Hash -eq $good) { throw 'mark failed' }
+          Launch
+          $p = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode) { throw "install over a running copy: $($p.ExitCode)" }
+          if ((Get-FileHash $exe).Hash -ne $good) { throw 'files of the running copy were not replaced' }
+          if (Copies) { throw 'the old copy still runs' }
+          Launch
           Start-Process "$env:LOCALAPPDATA\Programs\AutoQA\Uninstall.exe" -ArgumentList '/S' -Wait
           for ($i = 0; $i -lt 30 -and (Test-Path $exe); $i++) { Start-Sleep 1 }
           if (Test-Path $exe) { throw 'not removed' }
+          if (Test-Path "$env:LOCALAPPDATA\Programs\AutoQA\ffmpeg.dll") { throw 'libraries left' }
+          Write-Output 'installed over a running copy, removed while running'
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: shot-win, path: build/win.png, if-no-files-found: warn}
@@ -72,23 +86,3 @@ jobs:
           V=$(ls AutoQA-Setup-*.exe | sed 's/AutoQA-Setup-\(.*\)\.exe/\1/')
           printf '%s\n' "Windows: AutoQA-Setup-$V.exe" "Mac with Apple chip: AutoQA-$V-mac-arm64.zip" "Mac with Intel: AutoQA-$V-mac-x64.zip" "" "The files are not signed with a publisher certificate yet, so Windows and macOS may warn before the first start." > ../notes.md
           gh release create "v$V" * --title "AutoQA $V" --notes-file ../notes.md
-  # Macs at GitHub are often busy for hours, so this check does not hold the release.
-  try-mac:
-    needs: mac
-    strategy: {fail-fast: false, matrix: {os: [macos-latest, macos-26-intel]}}
-    runs-on: ${{ matrix.os }}
-    defaults: {run: {working-directory: build}}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: {node-version: 24}
-      - uses: actions/download-artifact@v4
-        with: {name: mac, path: build/release}
-      - run: |
-          tar xJf app.txz
-          ditto -x -k release/*-mac-$(node -p process.arch).zip out
-          codesign --verify --deep --strict out/AutoQA.app
-          node smoke.cjs out/AutoQA.app/Contents/MacOS/AutoQA mac.png
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: "shot-${{ matrix.os }}", path: build/mac.png, if-no-files-found: warn}

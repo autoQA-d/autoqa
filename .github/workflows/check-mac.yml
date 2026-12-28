@@ -1,0 +1,28 @@
+name: check-mac
+# Starts the published program on real Macs. Separate from the release: Macs at GitHub are often busy for hours.
+on:
+  workflow_dispatch:
+    inputs:
+      version: {description: Version, default: "1.0.1"}
+permissions:
+  contents: read
+jobs:
+  try-mac:
+    strategy: {fail-fast: false, matrix: {os: [macos-latest, macos-26-intel]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults: {run: {working-directory: build}}
+    env: {VERSION: "${{ inputs.version }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - run: |
+          tar xJf app.txz
+          curl -sSfL -o mac.zip "https://github.com/${{ github.repository }}/releases/download/v$VERSION/AutoQA-$VERSION-mac-$(node -p process.arch).zip"
+          ditto -x -k mac.zip out
+          codesign --verify --deep --strict out/AutoQA.app
+          node smoke.cjs out/AutoQA.app/Contents/MacOS/AutoQA mac.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "shot-${{ matrix.os }}", path: build/mac.png, if-no-files-found: warn}
