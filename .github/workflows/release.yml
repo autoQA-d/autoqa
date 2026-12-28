@@ -1,0 +1,76 @@
+name: release
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: build}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - run: sudo apt-get update -q && sudo apt-get install -yq nsis python3-pil
+      - run: tar xJf app.txz && npm install --no-save --ignore-scripts @electron/packager@20.3.1
+      - run: node pack.cjs win && python3 files.py && makensis -V2 -DVERSION=$(node -p "require('./app/package.json').version") installer.nsi
+      - uses: actions/upload-artifact@v4
+        with: {name: win, path: "build/release/*.exe", if-no-files-found: error, compression-level: 0}
+  mac:
+    runs-on: macos-latest
+    defaults: {run: {working-directory: build}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - run: tar xJf app.txz && npm install --no-save --ignore-scripts @electron/packager@20.3.1 && node pack.cjs mac && mkdir -p release
+      - run: |
+          V=$(node -p "require('./app/package.json').version")
+          for A in arm64 x64; do
+            codesign --force --deep --sign - "dist/AutoQA-darwin-$A/AutoQA.app"
+            codesign --verify --deep --strict "dist/AutoQA-darwin-$A/AutoQA.app"
+            ditto -c -k --keepParent "dist/AutoQA-darwin-$A/AutoQA.app" "release/AutoQA-$V-mac-$A.zip"
+          done
+      - run: node smoke.cjs "dist/AutoQA-darwin-$(node -p process.arch)/AutoQA.app/Contents/MacOS/AutoQA" mac.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: shot-mac, path: build/mac.png, if-no-files-found: warn}
+      - uses: actions/upload-artifact@v4
+        with: {name: mac, path: "build/release/*.zip", if-no-files-found: error, compression-level: 0}
+  try-windows:
+    needs: windows
+    runs-on: windows-latest
+    defaults: {run: {working-directory: build, shell: pwsh}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: win, path: build/release}
+      - run: |
+          tar xf app.txz
+          $setup = (Get-ChildItem release/*.exe).FullName
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\AutoQA\AutoQA.exe"
+          if (!(Test-Path $exe)) { throw 'not installed' }
+          if (!(Test-Path 'HKCU:\Software\Classes\autoqa\shell\open\command')) { throw 'no autoqa: links' }
+          node smoke.cjs $exe win.png
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Start-Process "$env:LOCALAPPDATA\Programs\AutoQA\Uninstall.exe" -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path $exe); $i++) { Start-Sleep 1 }
+          if (Test-Path $exe) { throw 'not removed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: shot-win, path: build/win.png, if-no-files-found: warn}
+  publish:
+    needs: [windows, mac, try-windows]
+    runs-on: ubuntu-latest
+    permissions: {contents: write}
+    env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: win, path: files}
+      - uses: actions/download-artifact@v4
+        with: {name: mac, path: files}
+      - run: |
+          cd files && ls -l && sha256sum *
+          V=$(ls AutoQA-Setup-*.exe | sed 's/AutoQA-Setup-\(.*\)\.exe/\1/')
+          printf '%s\n' "Windows: AutoQA-Setup-$V.exe" "Mac with Apple chip: AutoQA-$V-mac-arm64.zip" "Mac with Intel: AutoQA-$V-mac-x64.zip" "" "The files are not signed with a publisher certificate yet, so Windows and macOS may warn before the first start." > ../notes.md
+          gh release create "v$V" * --title "AutoQA $V" --notes-file ../notes.md
