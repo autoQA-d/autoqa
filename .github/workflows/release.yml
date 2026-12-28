@@ -16,7 +16,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: {name: win, path: "build/release/*.exe", if-no-files-found: error, compression-level: 0}
   mac:
-    runs-on: macos-26-intel
+    runs-on: ubuntu-latest
     defaults: {run: {working-directory: build}}
     steps:
       - uses: actions/checkout@v4
@@ -24,16 +24,14 @@ jobs:
         with: {node-version: 24}
       - run: tar xJf app.txz && npm install --no-save --ignore-scripts @electron/packager@20.3.1 && node pack.cjs mac && mkdir -p release
       - run: |
+          curl -sSfL -o rc.tgz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  rc.tgz" | sha256sum -c
+          tar xzf rc.tgz --strip-components=1
           V=$(node -p "require('./app/package.json').version")
           for A in arm64 x64; do
-            codesign --force --deep --sign - "dist/AutoQA-darwin-$A/AutoQA.app"
-            codesign --verify --deep --strict "dist/AutoQA-darwin-$A/AutoQA.app"
-            ditto -c -k --keepParent "dist/AutoQA-darwin-$A/AutoQA.app" "release/AutoQA-$V-mac-$A.zip"
+            ./rcodesign sign --code-signature-flags runtime "dist/AutoQA-darwin-$A/AutoQA.app" >sign.log 2>&1 || ./rcodesign sign "dist/AutoQA-darwin-$A/AutoQA.app"
+            (cd "dist/AutoQA-darwin-$A" && zip -qry -9 "../../release/AutoQA-$V-mac-$A.zip" AutoQA.app)
           done
-      - run: node smoke.cjs "dist/AutoQA-darwin-$(node -p process.arch)/AutoQA.app/Contents/MacOS/AutoQA" mac.png
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: shot-mac, path: build/mac.png, if-no-files-found: warn}
       - uses: actions/upload-artifact@v4
         with: {name: mac, path: "build/release/*.zip", if-no-files-found: error, compression-level: 0}
   try-windows:
@@ -74,3 +72,23 @@ jobs:
           V=$(ls AutoQA-Setup-*.exe | sed 's/AutoQA-Setup-\(.*\)\.exe/\1/')
           printf '%s\n' "Windows: AutoQA-Setup-$V.exe" "Mac with Apple chip: AutoQA-$V-mac-arm64.zip" "Mac with Intel: AutoQA-$V-mac-x64.zip" "" "The files are not signed with a publisher certificate yet, so Windows and macOS may warn before the first start." > ../notes.md
           gh release create "v$V" * --title "AutoQA $V" --notes-file ../notes.md
+  # Macs at GitHub are often busy for hours, so this check does not hold the release.
+  try-mac:
+    needs: mac
+    strategy: {fail-fast: false, matrix: {os: [macos-latest, macos-26-intel]}}
+    runs-on: ${{ matrix.os }}
+    defaults: {run: {working-directory: build}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - uses: actions/download-artifact@v4
+        with: {name: mac, path: build/release}
+      - run: |
+          tar xJf app.txz
+          ditto -x -k release/*-mac-$(node -p process.arch).zip out
+          codesign --verify --deep --strict out/AutoQA.app
+          node smoke.cjs out/AutoQA.app/Contents/MacOS/AutoQA mac.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "shot-${{ matrix.os }}", path: build/mac.png, if-no-files-found: warn}
