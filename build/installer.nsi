@@ -37,11 +37,59 @@ VIAddVersionKey ProductVersion "${VERSION}"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "Japanese"
 !insertmacro MUI_LANGUAGE "Korean"
+LangString running ${LANG_ENGLISH} "AutoQA is still running. Quit it (right-click its icon near the clock, then Quit) and press Retry."
+LangString running ${LANG_RUSSIAN} "AutoQA ещё работает. Закройте её (правой кнопкой по значку возле часов, затем «Выйти») и нажмите «Повторить»."
+LangString running ${LANG_UKRAINIAN} "AutoQA ще працює. Закрийте її (правою кнопкою по значку біля годинника, потім «Вийти») і натисніть «Повторити»."
+LangString running ${LANG_POLISH} "AutoQA nadal działa. Zamknij program (prawy przycisk na ikonie obok zegara) i kliknij Ponów."
+LangString running ${LANG_GERMAN} "AutoQA läuft noch. Beenden Sie das Programm (Rechtsklick auf das Symbol neben der Uhr) und klicken Sie auf Wiederholen."
+LangString running ${LANG_FRENCH} "AutoQA est encore ouvert. Quittez-le (clic droit sur son icône près de l’horloge), puis cliquez sur Réessayer."
+LangString running ${LANG_SPANISH} "AutoQA sigue abierto. Ciérrelo (clic derecho en su icono junto al reloj) y pulse Reintentar."
+LangString running ${LANG_ITALIAN} "AutoQA è ancora aperto. Chiudilo (clic destro sull’icona accanto all’orologio) e premi Riprova."
+LangString running ${LANG_PORTUGUESEBR} "O AutoQA ainda está aberto. Feche-o (clique direito no ícone ao lado do relógio) e clique em Repetir."
+LangString running ${LANG_SIMPCHINESE} "AutoQA 仍在运行。请退出它（右键单击时钟旁的图标），然后点击“重试”。"
+LangString running ${LANG_JAPANESE} "AutoQA がまだ動いています。時計の横のアイコンを右クリックして終了し、「再試行」を押してください。"
+LangString running ${LANG_KOREAN} "AutoQA가 아직 실행 중입니다. 시계 옆 아이콘을 오른쪽 클릭해 종료한 뒤 '다시 시도'를 누르세요."
+
+; Closes the copy that runs from this folder and waits until Windows lets go of its files.
+; The installer is a 32-bit program: only the 64-bit PowerShell (Sysnative) sees where a 64-bit program runs from.
+!macro CloseApp un
+Function ${un}CloseApp
+ System::Call 'Kernel32::SetEnvironmentVariable(t "AUTOQA_DIR", t "$INSTDIR")'
+ StrCpy $1 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+ IfFileExists "$1" kill
+ StrCpy $1 "powershell"
+ kill:
+ nsExec::Exec `"$1" -NoProfile -NonInteractive -Command "Get-Process AutoQA -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq (Join-Path $$env:AUTOQA_DIR 'AutoQA.exe') } | Stop-Process -Force"`
+ Pop $0
+ StrCpy $2 0
+ check:
+ IfFileExists "$INSTDIR\AutoQA.exe" 0 free
+ ClearErrors
+ FileOpen $3 "$INSTDIR\AutoQA.exe" a
+ IfErrors busy
+ FileClose $3
+ ; Every helper process holds this library, and they leave a moment after the main one.
+ IfFileExists "$INSTDIR\ffmpeg.dll" 0 free
+ ClearErrors
+ FileOpen $3 "$INSTDIR\ffmpeg.dll" a
+ IfErrors busy
+ FileClose $3
+ Goto free
+ busy:
+ IntOp $2 $2 + 1
+ Sleep 500
+ IntCmp $2 16 0 check
+ MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(running)" /SD IDCANCEL IDRETRY kill
+ SetErrorLevel 3
+ Abort
+ free:
+FunctionEnd
+!macroend
+!insertmacro CloseApp ""
+!insertmacro CloseApp "un."
 Section
  SetOutPath "$INSTDIR"
- ; Closes only the copy that runs from this folder.
- nsExec::Exec `powershell -NoProfile -Command "Get-Process AutoQA -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq '$INSTDIR\AutoQA.exe' } | Stop-Process -Force"`
- Pop $0
+ Call CloseApp
  RMDir /r "$INSTDIR\resources"
  !include "release/files.nsh"
  WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -68,8 +116,7 @@ Section
 SectionEnd
 ; Removes only what the installer created. Projects and reports in AppData stay.
 Section Uninstall
- nsExec::Exec `powershell -NoProfile -Command "Get-Process AutoQA -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq '$INSTDIR\AutoQA.exe' } | Stop-Process -Force"`
- Pop $0
+ Call un.CloseApp
  !include "release/unfiles.nsh"
  Delete "$INSTDIR\debug.log"
  Delete "$INSTDIR\Uninstall.exe"
