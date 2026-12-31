@@ -1,0 +1,56 @@
+name: mac-files
+# Builds the Mac files of the current version again, starts them on an Apple chip and puts them into the release.
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: build}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - run: cat app.txz.? | tar xJ && npm install --no-save --ignore-scripts @electron/packager@20.3.1 && node pack.cjs mac && mkdir -p release
+      - run: |
+          curl -sSfL -o rc.tgz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  rc.tgz" | sha256sum -c
+          tar xzf rc.tgz --strip-components=1
+          V=$(node -p "require('./app/package.json').version")
+          for A in arm64 x64; do
+            # Without a publisher certificate the hardened runtime keeps the program from starting on Apple chips.
+            ./rcodesign sign "dist/AutoQA-darwin-$A/AutoQA.app"
+            (cd "dist/AutoQA-darwin-$A" && zip -qry -9 "../../release/AutoQA-$V-mac-$A.zip" AutoQA.app)
+          done
+      - uses: actions/upload-artifact@v4
+        with: {name: mac, path: "build/release/*.zip", if-no-files-found: error, compression-level: 0}
+  try-mac:
+    needs: mac
+    runs-on: macos-latest
+    defaults: {run: {working-directory: build}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - uses: actions/download-artifact@v4
+        with: {name: mac, path: build/release}
+      - run: |
+          cat app.txz.? > all.txz && tar xf all.txz
+          ditto -x -k release/*-mac-arm64.zip out
+          codesign --verify --deep --strict out/AutoQA.app
+          node smoke.cjs out/AutoQA.app/Contents/MacOS/AutoQA mac.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: shot-mac, path: build/mac.png, if-no-files-found: warn}
+  publish:
+    needs: try-mac
+    runs-on: ubuntu-latest
+    permissions: {contents: write}
+    env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: mac, path: files}
+      - run: |
+          cd files && sha256sum *
+          V=$(ls *-mac-arm64.zip | sed 's/AutoQA-\(.*\)-mac-arm64.zip/\1/')
+          gh release upload "v$V" * --clobber

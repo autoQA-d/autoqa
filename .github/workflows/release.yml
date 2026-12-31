@@ -29,7 +29,8 @@ jobs:
           tar xzf rc.tgz --strip-components=1
           V=$(node -p "require('./app/package.json').version")
           for A in arm64 x64; do
-            ./rcodesign sign --code-signature-flags runtime "dist/AutoQA-darwin-$A/AutoQA.app" >sign.log 2>&1 || ./rcodesign sign "dist/AutoQA-darwin-$A/AutoQA.app"
+            # Without a publisher certificate the hardened runtime keeps the program from starting on Apple chips.
+            ./rcodesign sign "dist/AutoQA-darwin-$A/AutoQA.app"
             (cd "dist/AutoQA-darwin-$A" && zip -qry -9 "../../release/AutoQA-$V-mac-$A.zip" AutoQA.app)
           done
       - uses: actions/upload-artifact@v4
