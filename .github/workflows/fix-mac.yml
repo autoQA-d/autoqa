@@ -1,0 +1,37 @@
+name: fix-mac
+# Finds out why the program does not start on an Apple chip, and tries other signatures.
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    defaults: {run: {working-directory: build}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - run: |
+          cat app.txz.? > all.txz && tar xf all.txz
+          curl -sSfL -o mac.zip "https://github.com/${{ github.repository }}/releases/download/v1.1.0/AutoQA-1.1.0-mac-arm64.zip"
+          ditto -x -k mac.zip out
+          codesign -dvvv --entitlements - out/AutoQA.app 2>&1 | head -30 || true
+          echo "--- as published"
+          (out/AutoQA.app/Contents/MacOS/AutoQA & P=$!; sleep 8; kill $P && echo "was running") 2>&1 | tail -15 || true
+          echo "--- crash reports"
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1); do grep -E '"(termination|exception|indicator|reasons)' "$f" | head; grep -o '"reasons" *: *\[[^]]*\]' "$f" | head -3; done || true
+      - name: plain ad-hoc signature by Apple's tool
+        run: |
+          codesign --force --deep --sign - out/AutoQA.app
+          codesign --verify --deep --strict out/AutoQA.app
+          node smoke.cjs out/AutoQA.app/Contents/MacOS/AutoQA mac.png
+      - name: ad-hoc signature by rcodesign without the hardened runtime
+        if: always()
+        run: |
+          rm -rf out2 && ditto -x -k mac.zip out2
+          curl -sSfL -o rc.tgz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-macos-universal.tar.gz" && tar xzf rc.tgz --strip-components=1
+          ./rcodesign sign out2/AutoQA.app >/dev/null 2>&1
+          codesign -dvv out2/AutoQA.app 2>&1 | grep flags
+          codesign --verify --deep --strict out2/AutoQA.app
+          node smoke.cjs out2/AutoQA.app/Contents/MacOS/AutoQA mac2.png
