@@ -3,7 +3,7 @@ name: check-mac
 on:
   workflow_dispatch:
     inputs:
-      version: {description: Version, default: "1.0.1"}
+      version: {description: Version, default: "1.1.0"}
 permissions:
   contents: read
 jobs:
@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: 24}
       - run: |
-          tar xJf app.txz
+          cat app.txz.? > all.txz && tar xf all.txz
           curl -sSfL -o mac.zip "https://github.com/${{ github.repository }}/releases/download/v$VERSION/AutoQA-$VERSION-mac-$(node -p process.arch).zip"
           ditto -x -k mac.zip out
           codesign --verify --deep --strict out/AutoQA.app

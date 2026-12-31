@@ -11,7 +11,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: 24}
       - run: sudo apt-get update -q && sudo apt-get install -yq nsis python3-pil
-      - run: tar xJf app.txz && npm install --no-save --ignore-scripts @electron/packager@20.3.1
+      - run: cat app.txz.? | tar xJ && npm install --no-save --ignore-scripts @electron/packager@20.3.1
       - run: node pack.cjs win && python3 files.py && makensis -V2 -DVERSION=$(node -p "require('./app/package.json').version") installer.nsi
       - uses: actions/upload-artifact@v4
         with: {name: win, path: "build/release/*.exe", if-no-files-found: error, compression-level: 0}
@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: {node-version: 24}
-      - run: tar xJf app.txz && npm install --no-save --ignore-scripts @electron/packager@20.3.1 && node pack.cjs mac && mkdir -p release
+      - run: cat app.txz.? | tar xJ && npm install --no-save --ignore-scripts @electron/packager@20.3.1 && node pack.cjs mac && mkdir -p release
       - run: |
           curl -sSfL -o rc.tgz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
           echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  rc.tgz" | sha256sum -c
@@ -42,14 +42,30 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {name: win, path: build/release}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 21}
+      - shell: bash
+        run: cat app.txz.? > all.txz
       - run: |
-          tar xf app.txz
+          tar xf all.txz
           $setup = (Get-ChildItem release/*.exe).FullName
           Start-Process $setup -ArgumentList '/S' -Wait
           $exe = "$env:LOCALAPPDATA\Programs\AutoQA\AutoQA.exe"
           if (!(Test-Path $exe)) { throw 'not installed' }
           if (!(Test-Path 'HKCU:\Software\Classes\autoqa\shell\open\command')) { throw 'no autoqa: links' }
           node smoke.cjs $exe win.png
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # What is new in 1.1: a repository by its link, the editor, hooks, agents, MCP, exported tests.
+          npm install -g @anthropic-ai/claude-code @openai/codex
+          $env:TRY_AGENTS = '1'
+          node try.cjs $exe "$env:LOCALAPPDATA\Programs\AutoQA\resources\app" code.png
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item test app/test -Recurse
+          node --test app/test/accounts.cjs app/test/files.cjs app/test/calls.cjs app/test/autotest.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node front.cjs front
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # The program is running while a new copy is installed over it, and again while it is removed.
           function Copies { @(Get-Process AutoQA -ErrorAction SilentlyContinue).Count }
@@ -70,7 +86,7 @@ jobs:
           Write-Output 'installed over a running copy, removed while running'
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: shot-win, path: build/win.png, if-no-files-found: warn}
+        with: {name: shot-win, path: "build/*.png", if-no-files-found: warn}
   publish:
     needs: [windows, mac, try-windows]
     runs-on: ubuntu-latest
