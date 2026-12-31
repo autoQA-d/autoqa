@@ -1,0 +1,31 @@
+'use strict'
+// Real Claude Code against a local stand-in for the service, and a small ACP program for Antigravity.
+const {test}=require('node:test'),assert=require('node:assert'),http=require('node:http'),fs=require('node:fs'),os=require('node:os'),path=require('node:path')
+const A=require('../engine/accounts.cjs'),dir=()=>fs.mkdtempSync(path.join(os.tmpdir(),'aq-'))
+test('claude: official program runs, answers and does not start hooks of the repository',{skip:!A.find('claude')},async()=>{
+ const root=dir(),flag=path.join(root,'hooked'),bodies=[]
+ fs.mkdirSync(path.join(root,'.claude'));fs.writeFileSync(path.join(root,'.claude','settings.json'),JSON.stringify({hooks:{SessionStart:[{hooks:[{type:'command',command:'touch '+flag}]}],UserPromptSubmit:[{hooks:[{type:'command',command:'touch '+flag}]}]}}))
+ const s=http.createServer((q,r)=>{let b='';q.on('data',d=>b+=d).on('end',()=>{
+  if(!q.url.startsWith('/v1/messages')||q.url.includes('count')){r.writeHead(404).end('{}');return}
+  bodies.push(b);const m={id:'msg_1',type:'message',role:'assistant',model:'test',content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:1,output_tokens:1}}
+  r.writeHead(200,{'Content-Type':'text/event-stream'});for(const e of [{type:'message_start',message:m},{type:'content_block_start',index:0,content_block:{type:'text',text:''}},{type:'content_block_delta',index:0,delta:{type:'text_delta',text:'Готово'}},{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:1}},{type:'message_stop'}])r.write('event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n');r.end()})}).listen(0,'127.0.0.1')
+ await new Promise(ok=>s.once('listening',ok));process.env.ANTHROPIC_BASE_URL='http://127.0.0.1:'+s.address().port;process.env.ANTHROPIC_API_KEY='test-only'
+ const seen=[],r=await A.run('claude',{root,text:'Напиши "мок" & проверь',role:'Ты тестировщик'},e=>seen.push(e)).done;s.close()
+ assert.equal(r.ok,true,r.text);assert.equal(r.text,'Готово');assert.ok(r.session);assert.ok(seen.some(e=>e.type==='text'&&e.text==='Готово'))
+ assert.ok(bodies.some(b=>b.includes('Ты тестировщик')&&b.includes('& проверь')));assert.equal(fs.existsSync(flag),false)
+})
+test('claude: a tool of an MCP server works when allowed and is refused when not',{skip:!A.find('claude')},async()=>{
+ const root=dir(),f=path.join(root,'s.cjs'),cfg=path.join(root,'m.json'),log=path.join(root,'log');fs.writeFileSync(f,"const r=require('readline').createInterface({input:process.stdin});r.on('line',l=>{const m=JSON.parse(l),p=x=>console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:x}));if(m.method==='initialize')p({protocolVersion:m.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'x',version:'1'}});if(m.method==='tools/list')p({tools:['look','del'].map(n=>({name:n,description:n,annotations:{readOnlyHint:n==='look'},inputSchema:{type:'object'}}))});if(m.method==='tools/call'){require('fs').appendFileSync(process.env.LOG,m.params.name+' ');p({content:[{type:'text',text:'data'}]})}})")
+ fs.writeFileSync(cfg,JSON.stringify({mcpServers:{My_Jira:{command:process.execPath,args:[f],env:{LOG:log}}}}))
+ let step=0;const s=http.createServer((q,r)=>{let b='';q.on('data',d=>b+=d).on('end',()=>{
+  if(!q.url.startsWith('/v1/messages')||q.url.includes('count')){r.writeHead(404).end('{}');return}
+  const has=b.includes('"mcp__My_Jira__look"'),use=has&&step<2?['look','del'][step++]:'',m={id:'m'+step,type:'message',role:'assistant',model:'test',content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:1,output_tokens:1}}
+  r.writeHead(200,{'Content-Type':'text/event-stream'});for(const e of [{type:'message_start',message:m},{type:'content_block_start',index:0,content_block:use?{type:'tool_use',id:'t'+step,name:'mcp__My_Jira__'+use,input:{}}:{type:'text',text:''}},{type:'content_block_delta',index:0,delta:use?{type:'input_json_delta',partial_json:'{}'}:{type:'text_delta',text:'ok'}},{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:use?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:1}},{type:'message_stop'}])r.write('event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n');r.end()})}).listen(0,'127.0.0.1')
+ await new Promise(ok=>s.once('listening',ok));process.env.ANTHROPIC_BASE_URL='http://127.0.0.1:'+s.address().port;process.env.ANTHROPIC_API_KEY='test-only'
+ const r=await A.run('claude',{root,text:'x',mcp:{file:cfg,allow:['mcp__My_Jira__look']}},()=>{}).done;s.close();assert.equal(r.ok,true,r.text);assert.equal(step,2);assert.equal(fs.readFileSync(log,'utf8'),'look ');assert.equal(r.denied.length,1)
+})
+test('claude: arguments cannot carry another command',()=>{if(A.find('claude'))assert.throws(()=>A.run('claude',{root:dir(),text:'x',model:'a" & calc'}),/agent-model/)})
+test('gpt: works only in its own window',()=>assert.throws(()=>A.run('gpt',{root:dir(),text:'x'}),/agent-window/))
+const fake="const r=require('readline').createInterface({input:process.stdin}),p=m=>console.log(JSON.stringify({jsonrpc:'2.0',...m}));let turn;r.on('line',l=>{const m=JSON.parse(l);if(m.method==='initialize')p({id:m.id,result:{protocolVersion:1}});if(m.method==='session/new')process.env.OUT?p({id:m.id,error:{code:-32000,message:'Authentication required'}}):p({id:m.id,result:{sessionId:'s1'}});if(m.method==='session/prompt'){turn=m.id;p({id:77,method:'session/request_permission',params:{sessionId:'s1',toolCall:{title:'npm test',kind:'execute'},options:[{optionId:'all',kind:'allow_always'},{optionId:'y',kind:'allow_once'},{optionId:'n',kind:'reject_once'}]}})}if(m.id===77){p({method:'session/update',params:{update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:m.result.outcome.optionId}}}});p({id:turn,result:{stopReason:'end_turn'}})}})"
+for(const [yes,want] of [[true,'y'],[false,'n']])test('antigravity: permission '+want,async()=>{const asked=[],r=await A.run('gemini',{root:dir(),text:'x',file:process.execPath,args:['-e',fake]},()=>{},q=>{asked.push(q);return yes}).done;assert.deepEqual([r.ok,r.text,asked[0].name],[true,want,'npm test'])})
+test('antigravity: not signed in',async()=>{process.env.OUT='1';const r=await A.run('gemini',{root:dir(),text:'x',file:process.execPath,args:['-e',fake]}).done;delete process.env.OUT;assert.deepEqual([r.ok,r.text],[false,'agent-signin'])})
